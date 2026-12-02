@@ -116,7 +116,7 @@ The API service also serves a responsive claim-verification page at its root URL
 
 For native Render builds, the root `.python-version` pins Python to `3.11.11`. This is required by the current `pyarrow<19` dependency range, which does not provide the needed wheel for Render's newer Python 3.14 default. If the service already has a `PYTHON_VERSION` environment variable, set it to `3.11.11` or remove it; that variable takes precedence over `.python-version`. The project metadata also rejects Python 3.14 so an unsupported source build fails early instead of trying to compile PyArrow.
 
-The Render API service intentionally uses minimal deployment dependencies and omits the large local embedding stack and index to fit a small demonstration service. It uses the small built-in fact base; live search and the hosted judge are disabled unless configured separately. The API can persist reports in PostgreSQL, but that does not make the verifier production-accurate: evaluation remains limited, so treat hosted verdicts as advisory until representative held-out evaluation meets your accuracy and safety requirements.
+The Render API service intentionally uses minimal deployment dependencies and omits the large local embedding stack and full-text index. The repository includes FAISS metadata, so the Render Blueprint sets `FAISS_INDEX_ENABLED=false` to prevent loading it without its optional dependencies. It prompts for `SEARCH_API_KEY` and `GROQ_API_KEY` without storing their values in Git. This Blueprint requires both keys (`REQUIRE_HOSTED_PROVIDERS=true`) and fails startup with an actionable error if either is missing, rather than serving an offline verifier that cannot retrieve evidence. Its `auto` provider settings enable Tavily search and the Groq evidence judge when the keys are supplied. These providers send claim/evidence text to third parties and can incur usage charges. They may improve evidence and reasoning, but do not guarantee a 60% score; measure on a representative development set before relying on results.
 
 ## Local demo
 
@@ -163,13 +163,15 @@ To compare the lightweight baseline, temporarily set `NLI_BACKEND=local` in `.en
 
 For hands-on training of the lightweight baseline in VS Code, open [`train_model.ipynb`](train_model.ipynb), select the project's Python 3.11 kernel, and run cells from top to bottom. You can add labeled claim/evidence pairs, adjust epochs and patience, inspect per-epoch accuracy and the validation confusion matrix, then save the selected model. This notebook does not fine-tune the pretrained DeBERTa checkpoint.
 
-The command-line alternative is `scripts/train.py`. It currently uses 42 synthetic claim-evidence pairs, makes a stratified validation split, reports accuracy after each epoch, and early-stops while keeping the best validation-accuracy checkpoint:
+The command-line alternative is `scripts/train.py`. By default it uses 42 synthetic claim-evidence pairs. Training reports sampled train accuracy and validation accuracy/macro-F1 each epoch, early-stops on validation macro-F1, and saves only the best classifier checkpoint:
 
 ```powershell
-.\venv\Scripts\python.exe scripts\train.py --epochs 100 --patience 12
+.\venv\Scripts\python.exe scripts\train.py --epochs 30 --patience 6
 ```
 
 The output defaults to `artifacts\nli_model.pkl`; a running pipeline loads that artifact on startup, so restart the API after retraining. Set `NLI_MODEL_PATH=artifacts/nli_model_fever.pkl` to load a separately saved FEVER-trained artifact while keeping the existing model intact. The synthetic training set is very small and its validation accuracy is not a measure of real-world or FEVER accuracy. Do not use the held-out `dev` or `test` evaluation cases for training or tuning.
+
+Repeated fits on identical examples do not create new knowledge. For a meaningful comparison, use `--trials 3`: each trial changes the MLP initialization seed, while all trials use the same train/validation split (claim-grouped for FEVER). The script selects the winner by validation macro-F1 (accuracy breaks ties) and reports every trial. This reduces dependence on one random initialization; it does not guarantee higher independent accuracy. Improve the data with additional correctly labeled examples, and use the development evaluation to assess the full retrieval-and-verification pipeline.
 
 Run `scripts/benchmark.py` for a deterministic 25% holdout comparison between the synthetic-data NLI model and a majority-class baseline. This is only a smoke benchmark for the local classifier; it is not a pipeline, FEVER, or real-world accuracy estimate.
 
@@ -187,6 +189,10 @@ Fresh expanded-index test results from the run on 2026-11-20:
 - Evaluation failures: **0/60**.
 
 The exact result artifact is [`eval_20261120T073859Z.jsonl`](results/eval_20261120T073859Z.jsonl). This improvement is a conservative baseline, but it remains too inaccurate for production fact-checking.
+
+An offline test run on 2026-11-30 (local NLI artifact, null web search, local judge, FAISS disabled) scored **20/60 (33.3%)**, with a 95% Wilson confidence interval of **22.7%–45.9%**. It predicted every claim as unverifiable, correctly identifying **20/20** unverifiable claims but **0/20** supported and **0/20** refuted claims. Gold-page retrieval reached **27/40 (67.5%)** in the top three. However, this run was performed on a workstation with an ignored **6.1 GB** full-text SQLite index; that file is not tracked and is not included in the native Render build, so this result must **not** be presented as Render accuracy. The exact run is [`eval_20261130T101931Z.jsonl`](results/eval_20261130T101931Z.jsonl).
+
+A Render-file-inventory development simulation on the same date, with that local full-text index unavailable, scored **10/30 (33.3%)** and retrieved **0/20** gold evidence pages; it predicted every claim as unverifiable. Enabling the keyless Wikipedia backend also scored **10/30 (33.3%)**, retrieved **0/20** gold pages, and encountered HTTP 429 responses. See [`eval_20261130T120947Z.jsonl`](results/eval_20261130T120947Z.jsonl) and [`eval_20261130T121213Z.jsonl`](results/eval_20261130T121213Z.jsonl). The current Render setup therefore does **not** meet the 60% accuracy target and is not reliable for fact-checking.
 
 A later FEVER-derived development run on 2026-11-22 using `artifacts/nli_model_fever.pkl` scored **8/30 (26.7%)**. It predicted **0/10 supported** and **0/10 refuted** claims correctly, predicted **27/30 (90%)** as unverifiable, and made **1/10 refuted-to-supported dangerous errors**. Gold-page retrieval was **8/20 (40%)** in the top three and **14/20 (70%) Recall@10**. The exact run is [`eval_20261122T083821Z.jsonl`](results/eval_20261122T083821Z.jsonl). This development result is a warning that model selection and threshold tuning are not resolved; do not use this configuration for production fact-checking.
 
@@ -210,14 +216,20 @@ To gather real labeled NLI examples, run the FEVER data preparer after the index
 
 ```powershell
 .\venv\Scripts\python.exe scripts\prepare_fever_training_data.py --max-per-label 10000
-.\venv\Scripts\python.exe scripts\train.py --dataset fever --max-per-label 1000 --epochs 5 --patience 2 --output artifacts\nli_model_fever.pkl
+.\venv\Scripts\python.exe scripts\train.py --dataset fever --max-per-label 1000 --trials 3 --seed 42 --epochs 30 --patience 6 --output artifacts\nli_model_fever_candidate.pkl
 $env:NLI_BACKEND = "local"
-$env:NLI_MODEL_PATH = "artifacts\nli_model_fever.pkl"
+$env:NLI_MODEL_PATH = "artifacts\nli_model_fever_candidate.pkl"
 .\venv\Scripts\python.exe eval.py --split dev
 Remove-Item Env:NLI_BACKEND, Env:NLI_MODEL_PATH -ErrorAction SilentlyContinue
 ```
 
-The preparer downloads the official FEVER v1.0 training annotations, joins SUPPORTS/REFUTES evidence line IDs to the matching Wikipedia snapshot, and creates weak neutral pairs for NOT ENOUGH INFO claims using random low-overlap passages from the independent Wikipedia sample. It excludes exact dev/test claim IDs and normalized claim text before preparation, caps each class at 20,000 pairs by default, and writes source/count metadata beside the generated JSONL. Set `--max-per-label 0` to keep every available pair. Neutral labels are weak because random passages are unannotated; inspect the manifest and validation report. Training splits by normalized claim text to prevent a claim's evidence pairs leaking across train and validation. Large downloaded/generated data files are ignored by Git.
+The preparer downloads the official FEVER v1.0 training annotations, joins SUPPORTS/REFUTES evidence line IDs to the matching Wikipedia snapshot, and creates weak neutral pairs for NOT ENOUGH INFO claims using moderate lexical-overlap passages from the independent Wikipedia sample, falling back to low-overlap passages when needed. It deduplicates normalized claim/evidence pairs, excludes exact dev/test claim IDs and normalized claim text before preparation, caps each class at 20,000 pairs by default, and writes source/count metadata beside the generated JSONL. Set `--max-per-label 0` to keep every available pair. Neutral labels remain weak because sampled passages are unannotated; inspect the manifest and validation report. Training splits by normalized claim text before fitting, preventing evidence pairs for a claim from leaking across train and validation.
+
+Workflow: prepare the leakage-filtered dataset; make one grouped train/validation split; train several initialization seeds on that fixed split and select by validation macro-F1; evaluate the chosen artifact on `dev`; then use `test` only for a final report, not for model/threshold selection. Save new candidates separately, compare pipeline dev metrics (including per-class recall and dangerous refuted-to-supported errors), and promote only a candidate that improves the agreed dev criteria. If the dev score does not improve, keep the current model. Repeating training or tuning against the test set will not reliably improve generalization and can make its reported accuracy misleading.
+
+The local workspace's compatible 3,000-pair FEVER candidate achieved **47.8%** validation accuracy and **46.7% (28/60)** on the 60-case held-out pipeline test with `CONTRADICTION_SCORE_THRESHOLD=0.15`; the prior offline baseline was **33.3% (20/60)** on the same test. The latest exact run is [`eval_20261202T023624Z.jsonl`](results/eval_20261202T023624Z.jsonl). It predicted no supported cases, had **45% refuted recall**, and made **0/20** refuted-to-supported errors. The 95% Wilson interval is **34.6%–59.1%**; treat this as a small-sample improvement, not production readiness. The candidate artifact is ignored by Git because it is large; if present locally, the pipeline prefers it unless `NLI_MODEL_PATH` explicitly selects another artifact. It will not be present in a fresh Git/Render deployment unless you deliberately provision it. Refutation decisions only use this lower cutoff when average retrieval score is at least 0.6 and text relevance meets the pipeline's existing 0.12 cutoff. The threshold is recorded in each evaluation run and may be changed with `CONTRADICTION_SCORE_THRESHOLD` (valid range `(0, 0.45]`).
+
+On 2026-12-02, the experimental targeted hard-neutral dataset produced a three-trial winner with **48.7% grouped validation accuracy** and **43.8% macro-F1**. On the fixed 30-case offline dev evaluation, that candidate scored **10/30 (33.3%)** and made **1/10** refuted-to-supported errors; the existing retrained artifact scored **14/30 (46.7%)** with **0/10** such errors under the same offline configuration. See the [candidate evaluation](results/eval_20261202T040824Z.jsonl) and the [existing-model comparison](results/eval_20261202T041000Z.jsonl). The candidate was not promoted, and the held-out test was not rerun. These small dev results show that harder negative sampling and repeated seeds alone did not improve pipeline accuracy; evidence retrieval and supported-claim recall remain unresolved.
 
 Run the development evaluation while tuning:
 

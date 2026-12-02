@@ -22,10 +22,24 @@ services:
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: PYTHON_VERSION
+        value: "3.11.11"
       - key: SEARCH_BACKEND
-        value: "null"
+        value: auto
       - key: JUDGE_BACKEND
+        value: auto
+      - key: REQUIRE_HOSTED_PROVIDERS
+        value: "true"
+      - key: NLI_BACKEND
         value: local
+      - key: NLI_DEVICE
+        value: cpu
+      - key: FAISS_INDEX_ENABLED
+        value: "false"
+      - key: SEARCH_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
       - key: DATABASE_URL
         fromDatabase:
           name: verimind-db
@@ -48,10 +62,11 @@ services:
     startCommand: cd dashboard && PYTHONPATH=.. streamlit run app.py --server.address=0.0.0.0 --server.port $PORT
     healthCheckPath: /_stcore/health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
       - key: VERIMIND_API_URL
         fromService:
           type: web
           name: verimind-api
           envVarKey: RENDER_EXTERNAL_URL
       - fromGroup: verimind-api-auth
-healthCheckPath: /healthz

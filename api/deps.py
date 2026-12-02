@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from collections import defaultdict, deque
 from threading import Lock
@@ -11,10 +12,17 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
+try:
+    from redis.exceptions import RedisError
+except ImportError:
+    class RedisError(Exception):
+        """Fallback used when Redis is not installed in a local deployment."""
+
 from verimind.config import settings
 from verimind.pipeline import VerificationPipeline
 
 _pipeline_lock = Lock()
+logger = logging.getLogger(__name__)
 
 
 class InMemoryRateLimiter:
@@ -62,15 +70,22 @@ class RedisRateLimiter:
 
     def check(self, api_key: str) -> None:
         key = "verimind:rate-limit:" + hashlib.sha256(api_key.encode()).hexdigest()
-        allowed = self.client.eval(
-            self._script,
-            1,
-            key,
-            time_ns() // 1_000_000,
-            self.window_ms,
-            self.max_requests,
-            uuid.uuid4().hex,
-        )
+        try:
+            allowed = self.client.eval(
+                self._script,
+                1,
+                key,
+                time_ns() // 1_000_000,
+                self.window_ms,
+                self.max_requests,
+                uuid.uuid4().hex,
+            )
+        except RedisError as exc:
+            logger.error("Shared rate limiter is unavailable: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Rate limiter unavailable",
+            ) from exc
         if not allowed:
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
