@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -19,6 +20,8 @@ from verimind.config import settings
 from verimind.metrics import metrics
 from verimind.pipeline import VerificationPipeline
 from verimind.storage import check_database, get_report, save_report
+
+logger = logging.getLogger(__name__)
 
 
 def create_app() -> FastAPI:
@@ -68,6 +71,7 @@ def create_app() -> FastAPI:
         try:
             check_database()
         except SQLAlchemyError as exc:
+            logger.error("Database readiness check failed: %s", exc)
             raise HTTPException(status_code=503, detail="Database is unavailable") from exc
         return {"status": "ready"}
 
