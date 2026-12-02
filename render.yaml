@@ -25,9 +25,9 @@ services:
       - key: PYTHON_VERSION
         value: "3.11.11"
       - key: SEARCH_BACKEND
-        value: auto
+        value: tavily
       - key: JUDGE_BACKEND
-        value: auto
+        value: groq
       - key: REQUIRE_HOSTED_PROVIDERS
         value: "true"
       - key: NLI_BACKEND
