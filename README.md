@@ -10,7 +10,7 @@ The project is intentionally modular and offline-friendly. It segments output in
 
 Do not run every `.py` file in folder order. Most files in `api/`, `verimind/`, `dashboard/lib/`, `eval/`, and `retrieval/` are imported modules, not commands. Run commands from the project root, using the same project's virtual environment:
 
-1. Install the dependencies as described below.
+1. Install the development dependencies as described below.
 2. Optional quick smoke test: `.\venv\Scripts\python.exe scripts\demo.py`.
 3. Start the API: `.\venv\Scripts\python.exe -m uvicorn api.main:app --reload`.
 4. If you want the web UI, open a second terminal in the project root and start `.\venv\Scripts\python.exe -m streamlit run dashboard\app.py`.
@@ -20,7 +20,7 @@ The numbered Streamlit files under `dashboard/pages/` are discovered by Streamli
 
 ## Run with live web verification
 
-**Run the commands below from the project root** (the directory containing this README and `pyproject.toml`). Do not run tests from a parent workspace containing backup or GPU-package directories; pytest can collect unrelated duplicate tests and fail with import-file mismatches. Do not run files under `verimind`, `api`, or `dashboard\lib` individually; they are modules imported by the API and dashboard entry points. Follow the numbered setup and launch steps below, starting the API before the dashboard.
+**Run the commands below from the project root** (the directory containing this README and `pyproject.toml`). Do not run tests from a parent workspace containing backup or GPU-package directories; pytest can collect unrelated duplicate tests and fail with import-file mismatches. Do not run files under `verimind`, `api`, or `dashboard\lib` individually; they are modules imported by the API and dashboard entry points. The Streamlit dashboard runs in embedded mode by default; start the API separately only when using API mode.
 
 VERIMIND can search the broader indexed web with Tavily (`SEARCH_BACKEND=tavily` plus `SEARCH_API_KEY`), or search Wikipedia only without a key (`SEARCH_BACKEND=wikipedia`). These APIs do not cover literally every internet page. Wikipedia searches are limited to one query per claim and paced to respect API rate limits. Online search sends claim text to the selected search provider. The hosted judge receives a claim and retrieved passages and is instructed to return `supported`, `refuted`, or `insufficient_evidence`; it must not use outside knowledge. If a search provider is unavailable, the application logs the error and continues with local retrieval.
 
@@ -28,7 +28,7 @@ VERIMIND can search the broader indexed web with Tavily (`SEARCH_BACKEND=tavily`
 
 ```powershell
 py -3.11 -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt -r dashboard\requirements.txt
+.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt -r dashboard\requirements.txt
 ```
 
 If an existing environment has incompatible packages, create a fresh one (for example, `py -3.11 -m venv venv-clean`) and replace `venv` with `venv-clean` in the commands below.
@@ -41,45 +41,30 @@ copy .env.example .env
 
 Set `SEARCH_BACKEND=tavily` to search the broader web. The app accepts either `SEARCH_API_KEY` or the existing `WEB_SEARCH_API_KEY`, and uses `WEB_SEARCH_API_URL` when provided. Keyless Wikipedia-only search is available with `SEARCH_BACKEND=wikipedia`. For hosted judging, configure `JUDGE_BACKEND=groq` and `GROQ_API_KEY`; otherwise keep the local judge. Set a long random `API_KEY` before deployment. Do not commit `.env` or put provider keys in a browser application.
 
-3. Run the API:
+3. Optional: run the API for local API-mode development:
 
 ```bash
 .\venv\Scripts\python.exe -m uvicorn api.main:app --reload
 ```
 
-4. Run the dashboard locally:
+4. Run the dashboard locally (the default is the single-app embedded verifier):
 
 ```powershell
 .\venv\Scripts\python.exe -m streamlit run dashboard\app.py
+# To use a separately running local API instead:
+$env:VERIMIND_RUNTIME_MODE = "api"
+$env:VERIMIND_API_URL = "http://127.0.0.1:8000"
 # Or starts API and dashboard in two PowerShell windows:
 .\scripts\run_dashboard.ps1
 ```
 
 ## Dashboard
 
-The Streamlit dashboard is an HTTP-only client: it does not import model, FAISS, Torch, or sentence-transformer packages. It provides a home page, claim-level evidence review, Batch Check, Evaluation, System Metrics, and About pages. The Verify page does not preload sample claims; paste the text you want to check. Claim text is sent to the configured API and may be retained by that service or forwarded to its configured search/judge providers; do not submit secrets or sensitive personal information.
+The Streamlit app can run the verification pipeline in-process, so a separate API host is not needed. It provides a home page, claim-level evidence review, Batch Check, Evaluation, System Metrics, and About pages. By default, the engine loads on the first verification request; the Streamlit process caches it for later requests. The default search backend is Wikipedia and does not need a key. Configure Streamlit Secrets for Tavily/Groq if desired; claim text may be sent to those providers. Do not submit secrets or sensitive personal information.
 
-Windows setup:
+For local development, the `VERIMIND_RUNTIME_MODE=api` setting keeps the HTTP dashboard available. Configure `VERIMIND_API_URL` and, when needed, `VERIMIND_API_KEY`; the key is never displayed or logged. The default `embedded` mode does not require an API URL or key.
 
-```powershell
-.\venv\Scripts\python.exe -m pip install -r dashboard\requirements.txt
-$env:VERIMIND_API_URL = "http://127.0.0.1:8000" # base URL, no /verify suffix
-.\venv\Scripts\python.exe -m streamlit run dashboard\app.py
-```
-
-The preferred way to start both local services is:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run_dashboard.ps1
-```
-
-Or start the API and dashboard separately using the commands in the first section and `streamlit run dashboard\app.py`. Enter the API key in the sidebar password field, or set `VERIMIND_API_KEY` in the environment before launching Streamlit. The dashboard keeps it in the current Streamlit session and sends it only with verification requests—not health, readiness, or metrics requests. The key is never displayed or logged by the dashboard. The default development API accepts requests without a key unless `API_KEY` is configured.
-
-Supported dashboard environment variables are `VERIMIND_API_URL`, `VERIMIND_API_KEY`, `VERIMIND_DASHBOARD_TIMEOUT_SECONDS`, `VERIMIND_DASHBOARD_BATCH_LIMIT`, and `VERIMIND_EVAL_RESULTS_DIR`. The single-claim input limit follows the API schema (20,000 characters); overlong batch rows are marked as errors without being sent, and changing the batch input clears stale results. The batch limit defaults to `MAX_CLAIMS_PER_DOC` or 50. Timeout and batch-limit settings must be positive finite values. Evaluation defaults to `eval/results` and also loads the existing `results/*.jsonl` artifacts; set `VERIMIND_EVAL_RESULTS_DIR` to use another directory.
-
-`docker compose -f deploy\docker-compose.yml up --build` starts the API and dashboard. The dashboard waits for database-backed API readiness, uses the internal API service URL, and mounts both evaluation-artifact directories read-only. The API image uses the minimal deployment dependencies and local NLI backend; it omits the large transformer and Wikipedia-index assets. The Compose file requires a local `.env` copied from `.env.example`.
-
-The dashboard reports live request latency percentiles and retrieval/judge timing when those API stages have run. The local judge is disabled by default, so judge latency can honestly show as unavailable. The repository has a local no-evidence NLI baseline, not a same-model LLM comparison; this distinction is shown on Evaluation. API rate limiting is in-memory by default and shared through Redis only when `REDIS_URL` is configured; metrics remain in-memory and per-process. Screenshots of the running pages were reviewed during validation; they are not checked into the repository.
+The single-claim input limit is 20,000 characters; overlong batch rows are marked as errors without being sent, and changing the batch input clears stale results. Evaluation defaults to `eval/results` and also loads existing `results/*.jsonl` artifacts.
 
 5. Run checks:
 
@@ -90,33 +75,28 @@ ruff check api verimind tests
 
 ## Deployment
 
-The supplied Docker configuration is under `deploy/`. Before publishing an API, set these hosting-provider secrets/environment variables. For horizontally scaled APIs, also set `REDIS_URL` to a shared Redis-compatible service:
+### Streamlit Community Cloud (single app)
 
-```text
-ENVIRONMENT=production
-API_KEY=<long-random-secret>
-DATABASE_URL=<managed-postgresql-url>
-SEARCH_BACKEND=tavily
-SEARCH_API_KEY=<tavily-secret>
-JUDGE_BACKEND=groq
-GROQ_API_KEY=<groq-secret>
-GROQ_MODEL=llama-3.3-70b-versatile
-CORS_ORIGINS=https://your-dashboard.example.com
-```
+1. Push the contents of this `Code` folder to a GitHub repository.
+2. In Streamlit Community Cloud, create an app from that repository and set **Main file path** to `dashboard/app.py`.
+3. Open **Advanced settings** and select Python **3.11.11**. This matches the pinned NumPy, SciPy, and PyArrow wheels used by the app.
+4. Deploy. Community Cloud uses `dashboard/requirements.txt` because it is beside the app entry point; the root `requirements.txt` includes that same file. The verifier runs in the Streamlit app process, so no Render API service, API URL, or API key is required.
+5. Optional: add provider keys in the app's Streamlit **Secrets** settings:
 
-Build/run locally with `docker compose -f deploy/docker-compose.yml up --build`. Configure the dashboard service with `VERIMIND_API_URL`, `VERIMIND_API_KEY`, and the public API URL. The Compose file mounts a named Docker volume at `/app/data` so local SQLite reports persist across container recreation. The API rejects startup if `ENVIRONMENT=production` lacks either `API_KEY` or `DATABASE_URL`. Local development uses SQLite at `data/verimind.db` by default; `VERIMIND_DB_PATH` changes that path. Production should use a managed PostgreSQL URL or SQLite on a persistent mounted disk, never an ephemeral container filesystem. PostgreSQL URLs using `postgres://` or `postgresql://` are supported.
+   ```toml
+   SEARCH_BACKEND = "tavily"
+   SEARCH_API_KEY = "your-tavily-key"
+   JUDGE_BACKEND = "groq"
+   GROQ_API_KEY = "your-groq-key"
+   ```
 
-The API's `/readyz` health check verifies database connectivity and initializes the report schema. `/metrics` requires the same API key as other protected API endpoints. For multiple API instances, configure `REDIS_URL` to use the shared atomic rate limiter; without Redis, the limiter is in-memory and only appropriate for a single instance. A host-level gateway/WAF can also enforce shared rate limits.
+   Omit these secrets to use keyless Wikipedia search and the local judge. The app disables the optional FAISS model index by default because its sentence-transformer weights are not bundled. Never commit `.streamlit/secrets.toml` or provider keys; the secrets file is ignored by Git.
 
-### Deploying on Render
+The single-app verifier uses the tracked lightweight NLI model and fetches web evidence at runtime. Evaluation outputs and user reports are not persisted across Streamlit restarts. `requirements-dev.txt` retains the full local API, training, and test dependencies. Set `VERIMIND_RUNTIME_MODE=api` only when intentionally connecting the dashboard to a separately hosted API.
 
-The repository includes a Render Blueprint in `render.yaml` for separate API and dashboard Python web services. It explicitly installs each service's requirements and starts the API with Uvicorn and the dashboard with Streamlit. Do not use `verimind` as a start command; the project does not define a console command with that name. Publish the contents of this `Code` directory as the GitHub repository root, then in Render choose **New → Blueprint** and connect that repository. Do not upload or commit `.env`; `.gitignore` excludes it. The Blueprint provisions a free PostgreSQL database named `verimind-db-singapore` in Singapore, the same region as the API, and wires `DATABASE_URL` from its connection string. It also generates `API_KEY` automatically and sets `CORS_ORIGINS`/`VERIMIND_API_URL` from Render service URLs. A database's region cannot be changed after creation; if an older database exists in another region, migrate it before switching if it contains data. `REDIS_URL` is left empty by default; set it to a shared Redis-compatible service when scaling beyond one API instance. If you rename the services, update the `fromService` references in `render.yaml` to match.
+### Existing API/Docker deployment files
 
-The API service also serves a responsive claim-verification page at its root URL; `/docs` remains available for the API schema. When production authentication is enabled, enter the configured API key in the page before submitting a claim.
-
-For native Render builds, the root `.python-version` pins Python to `3.11.11`. This is required by the current `pyarrow<19` dependency range, which does not provide the needed wheel for Render's newer Python 3.14 default. If the service already has a `PYTHON_VERSION` environment variable, set it to `3.11.11` or remove it; that variable takes precedence over `.python-version`. The project metadata also rejects Python 3.14 so an unsupported source build fails early instead of trying to compile PyArrow.
-
-The Render API service intentionally uses minimal deployment dependencies and omits the large local embedding stack and full-text index. The repository includes FAISS metadata, so the Render Blueprint sets `FAISS_INDEX_ENABLED=false` to prevent loading it without its optional dependencies. It prompts for `SEARCH_API_KEY` and `GROQ_API_KEY` without storing their values in Git. This Blueprint requires both keys (`REQUIRE_HOSTED_PROVIDERS=true`) and fails startup with an actionable error if either is missing, rather than serving an offline verifier that cannot retrieve evidence. It sets explicit `SEARCH_BACKEND=tavily` and `JUDGE_BACKEND=groq` values for compatibility with deployments that do not support the newer `auto` setting. These providers send claim/evidence text to third parties and can incur usage charges. They may improve evidence and reasoning, but do not guarantee a 60% score; measure on a representative development set before relying on results.
+The `api/`, `deploy/`, and `render.yaml` files remain available for users who choose to operate the API separately. They are not needed for the single-app Streamlit deployment above.
 
 ## Local demo
 

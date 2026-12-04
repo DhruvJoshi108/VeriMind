@@ -65,6 +65,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.11"
+      - key: VERIMIND_RUNTIME_MODE
+        value: api
       - key: VERIMIND_API_URL
         fromService:
           type: web
